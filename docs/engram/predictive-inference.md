@@ -1,10 +1,12 @@
 # Predictive Inference — Emotion-Driven Foresight
 
-> A third kind of information delivery. Not search. Not recommendation. An ambient system that prepares answers before the agent knows it needs them.
+> A third kind of information delivery. Not search. Not recommendation. The receptor notices that an agent is stuck and looks for relevant knowledge before anyone asks.
 
 ## Overview
 
-The predictive inference system monitors the agent's behavioral stream implicitly, constructs a multi-dimensional emotion vector, and uses firing signals to trigger proactive knowledge retrieval. When the agent hits a wall, relevant knowledge is already waiting.
+The receptor watches the agent's tool calls, maintains an emotion vector, and fires signals when it crosses adaptive thresholds. A spike in frustration or seeking, while the agent is exploring or stuck, triggers the **Future Probe**: a background search whose results appear in a later engram tool response. No LLM is involved at any step.
+
+Detection is described in [Receptor Architecture](./receptor-architecture). This page covers what happens after a signal fires.
 
 ## Two-Stage Architecture
 
@@ -12,207 +14,102 @@ The predictive inference system monitors the agent's behavioral stream implicitl
 
 ```
 Tool call hooks (all actions)
-  → Normalize → embed → accumulate in knowledge DB
-  → Batch cluster analysis → push back insights
+  → Normalize → detect turning points
+  → Embed a short behavioral label → store in an action log
 ```
 
-- Hooks fire aggressively. Selection is the system's job, not the agent's
-- Automated version of manual engram push — catches what the agent forgets to save
-- Zero cost to the agent. Runs entirely in the MCP sidecar
+- Hooks fire on every tool call. Selection is the system's job, not the agent's
+- The action log records *where the agent has been*, as vectors. Its labels describe behavior ("editing, deep work, …"), not content, so it is used as a position and never shown as a result
 
 ### Stage 2: Predictive Probe
 
 ```
-Receptor detects frustration/seeking spike → trigger
-  → Build a simulation world from accumulated data (agent's knowledge map)
-  → Inject current problem as a new node
-  → Run simulation (consensus × N rounds)
-  → Classify response patterns:
-      merged   — already known, redundant
-      resonant — related but novel angle, worth attention
-      loner    — outside current focus, irrelevant now
-  → Return results asynchronously
-  → When the agent struggles, candidate solutions are already in hand
+frustration / seeking spike
+  │
+  ├─ [1] Failure recall      — what does the latest error look like?
+  │       0 or 1 knowledge node about the same problem
+  │
+  ├─ [2] Centroid search     — where has the agent been working?
+  │       local knowledge near the recent action centroid
+  │
+  └─ [3] Facade lookup       — optional, only when configured
+          shared knowledge from Sphere
 ```
 
-## The Emotion System Layer
+## Failure Recall
 
-The emotion system is responsible for **detection and firing only**. It is an independent layer that doesn't know what it's connected to. It fires signals. What those signals trigger is another layer's problem.
+The centroid of recent actions carries almost no content, so it rarely lands near the knowledge that would help with a specific error. Failure recall goes at the error directly.
 
-### Input Sources
+When a tool call fails, the receptor keeps the error text and the failed command in memory. If the probe fires within ten minutes, it looks for one stored node about the same problem:
 
-| Input | Source | Emotional Contribution |
-|---|---|---|
-| Edit↔Bash alternation with failures | Tool hooks | frustration |
-| Same-concept re-search with different terms | Grep hooks | frustration (strongest maze signal) |
-| engram pull with zero results | MCP | seeking (strongest gap signal) |
-| Search pattern diversity/convergence | Grep/Glob hooks | uncertainty / confidence |
-| Elapsed time, total event volume | System | fatigue |
-| Successful implementation chains | Tool hooks | flow |
-| Sub-agent invocation frequency | Agent hooks | isolation |
+1. **Gate by rare identifiers** — A node is a candidate only if it shares at least two rare words with the failure, at least one of them an identifier from the error itself (an exception name, an encoding, a parameter name). Words that appear in many nodes do not count.
+2. **Order by similarity** — Embedding distance ranks the candidates. It does not select them: on its own, no similarity threshold separates relevant from irrelevant matches.
+3. **Return one or nothing** — Candidates below a similarity floor are dropped.
 
-### Path Heatmap as Emotional Input
+Only knowledge is searched: auto-recorded commit subjects and system conventions are excluded.
 
-The PathHeatmap isn't just structural data — its changes are direct emotional inputs:
+**Privacy boundary**: error text can contain secrets. It stays in memory and is sent only to the local gateway's embedding endpoint. It is never written to a file, the action log, or Sphere.
 
-| Heatmap Pattern | Emotional Contribution |
-|---|---|
-| Sudden hot-path shift | uncertainty (context switched) |
-| Hot-path convergence | flow or frustration (distinguished by other axes) |
-| First access to unknown path | seeking (entering new territory) |
-| Same concept searched under different paths | frustration (strongest maze signal) |
-
-### Command Pattern × Time Window
-
-The same behavioral ratio means different things at different timescales:
+## Centroid Search
 
 ```
-Short (5 min):  Edit→Bash(fail)→Edit→Bash(fail)  → frustration spike
-Medium (30 min): Grep ×30, Read ×20, Edit ×2       → seeking trend
-Meta (session):  200+ commands, 2 hours elapsed     → fatigue accumulation
+recent action-log entries (newest first)
+  │
+  ▼ split into two windows (size adapts to emotion intensity)
+centroid_new ─── centroid_old
+  │
+  └── Δv = new − old   (direction of movement, used for filtering)
+  │
+  ▼ search at centroid_new
+  │     triggerStrength = emotion intensity × 0.6 + entropy × 0.4
+  │     similarity threshold rises with triggerStrength: 0.45 → 0.55
+  │
+  ▼ adjust each score by a bounded amount (at most ±0.1)
+  │     movement alignment · emotion proximity · tag hints
+  │
+  └── return up to 5 results, or only 1 under high frustration
 ```
 
-The **delta between windows** is the strongest signal: medium-term exploration shifting to short-term trial_error = "found something but it's not working" = frustration onset.
+Three choices matter here:
 
-## Neuron Triangle
+- **No linear extrapolation.** Embedding space is not linear, so a projected future position is unreliable. The probe searches where the agent *is* and uses the direction only to adjust ranking.
+- **Stronger triggers search narrower.** A frustrated agent is the easiest to mislead with a loosely related hit, so a stronger trigger admits only closer candidates.
+- **Adjustments add, never multiply.** A weak match cannot overtake a strong one on tags alone.
 
-Three-layer model derived from a bio-inspired audio processing system. The same principles that manage real-time audio dynamics apply to behavioral pattern detection.
+Each node is shown at most once per watch session.
 
-| Layer | Audio System | Receptor |
-|---|---|---|
-| **A (Hard)** | Instantaneous peak → immediate gain control. Threshold fixed. C cannot touch — inviolable safety valve | Flow detection. All interventions suppressed. No layer can modify flow threshold |
-| **B (Soft)** | Sustained high level → gradual gain reduction. Threshold: ambient + offset + C's field | 5-axis emotion. Patterns → emotions. Threshold: behavioral baseline + offset + meta field |
-| **C (Meta)** | Observes A/B firing patterns + environment changes. Adjusts B's threshold. Never controls gain directly | Observes frustration frequency, derives agent state. Adjusts emotion thresholds. Never fires directly |
-| **Ambient** | EMA estimating "current listening level." Shared field entity | EMA estimating "agent's normal behavior level." Supplements Commander's time windows |
+## Trigger Design
 
-### Design Principles from the Biological Model
+A signal is not a single number. It carries the axis that fired, its intensity, and the agent's state, and an external rule file decides what to do with it:
 
 ```
-- A doesn't know B or C exist. Pure peak detection
-- B doesn't know why its threshold changed. Responds to field state
-- C controls nothing directly. Emits fields only
-- No central authority — loose coupling through shared fields
-- Each node behaves as an independent autonomous entity
-```
-
-### Verification-Based Hold/Release
-
-Prevents signal flapping (oscillation around threshold):
-
-```
-fire: value > threshold → fire + hold ON
-hold: value drops below → count consecutive sub-threshold events
-      count ≥ 3 → release (genuinely safe)
-      count < 3 → hold continues (would spike again if released)
-```
-
-Pumping is structurally impossible. In audio, this preserves listening quality. In the receptor, it preserves signal quality.
-
-### Dynamic Thresholds via EMA
-
-```
-v1 (naive):    threshold = -15dB (fixed) → breaks when user changes volume
-v2 (adaptive): threshold = ambientLevel + offset + C.fieldAdjustment
-               ambientLevel = EMA tracking. Auto-adapts
-```
-
-Receptor equivalent:
-```
-Fixed:    SPIKE_THRESHOLD = 0.6 → breaks for different agent styles
-Adaptive: threshold = behaviorBaseline + offset + meta.fieldAdjustment
-          A grep-heavy developer → higher baseline → minor grep increase doesn't spike
-          A grep-light developer → lower baseline → small grep increase triggers
-```
-
-## Trigger Design — Multi-Component Firing
-
-### Firing Composition
-
-A signal isn't a scalar. It carries the **composition** of what contributed:
-
-```
-Same frustration spike, different compositions, different responses:
-
-frustration 0.7 + seeking 0.3 + trial_error
-  → Can't find the solution while trial-and-erroring
-  → Probe: error-context knowledge
-
-frustration 0.7 + uncertainty 0.4 + wandering
-  → Don't even know what to do
-  → Probe: similar task history
-
-frustration 0.7 + fatigue 0.5 + trial_error
-  → Exhausted and still failing — most dangerous state
-  → Alert: suggest break + save current knowledge
-```
-
-### Delivery Modes
-
-| Mode | Agent Experience | Use Case |
-|---|---|---|
-| **silent** | Nothing visible. Background processing | Run probe, cache results |
-| **passive** | Recommendation presented. Agent approves/dismisses | "Search related knowledge? Reason: ..." |
-| **notification** | Results accumulated. Agent checks when ready | Probe results available on next watch |
-| **active** | Results directly placed in agent's context | Formatted results in response |
-
-**Constraints**:
-- Active: maximum 1 item (multiple active items become noise)
-- During `deep_work`: active forbidden, passive suppressed (silent/notification only)
-- Passive dismissal → learnedDelta adjustment (reduce sensitivity for that pattern)
-
-## Interpretation Layer — Decoupling Raw Signals from Actions
-
-Raw firing compositions pass through an interpretation layer defined by external rules:
-
-```
-Emotion Engine → FiringComposition (raw values)
+Emotion Engine → FireSignal (kind, intensity, state)
                       ↓
               receptor-rules.json (interpretation rules)
                       ↓
-              Trigger candidates + delivery mode + reason text
+              method + delivery mode
 ```
 
-### Structural Isomorphism with Mycelium
+| Mode | What the agent sees |
+|---|---|
+| **auto** | The method runs immediately |
+| **notify** | A short recommendation in the next engram response |
+| **background** | Work runs silently; results are queued or logged |
 
-```
-Mycelium:
-  signal (raw) → perception matrix (species JSON) → reaction strength
-  Different species react differently to the same signal
-
-Receptor:
-  FiringComposition (raw) → interpretation rules (JSON) → trigger selection
-  Different rule sets react differently to the same firing pattern
-```
-
-This convergence is not coincidental. Field coupling + interpretation separation is the convergent solution for autonomous system design.
+The Future Probe runs in the background. Its results reach only the [priority project](./receptor-architecture#projects-and-priority).
 
 ### Fire-Through Design
 
-**Signals always fire through. Suppression happens in the interpretation layer, not at the neuron.**
+**Signals fire through. Suppression happens in the interpretation layer.** The one exception is the flow gate, which silences everything while work is going well — and which does not apply while the agent is stuck or looping on failures, because a run of failures is not flow.
 
-If C suppresses B's firing by raising thresholds, no FiringComposition is generated — information is lost. The interpretation layer can't learn from what it never sees.
+If neurons suppressed themselves by raising thresholds, the interpretation layer would never see the signal. Keeping detection and response separate mirrors the immune system: antigens are always recognized; "not responding" is a decision made after recognition.
 
-```
-Revised flow:
-  B fires freely → FiringComposition generated
-    → Interpretation layer scores and decides:
-       ├── score > threshold → deliver (active/passive/notification)
-       ├── score > silent_threshold → silent (background processing)
-       └── score < silent_threshold → drop (recorded in learnedDelta)
-```
+## Designed, Not Built
 
-C still has value — lowering sensitivity reduces noise for the interpretation layer. But **genuine signals pass through**. The interpretation layer handles context-dependent suppression.
+The original design went further than the current probe: build a small simulation world from accumulated data, inject the current problem, run several rounds, and classify responses as already known, related but novel, or irrelevant. That stage is not implemented. It depended on a separate simulation engine that has since been removed from engram, and a single similarity search returns the same answer however often it is repeated.
 
-This mirrors the immune system: antigens are always recognized (T-cell receptor binding). "Not responding" is response suppression, not recognition suppression.
+## What This Is Not
 
-## Relationship to Existing Systems
-
-### Engram + Mycelium = Sphere Prototype
-
-The same principles — species design, consensus, receptor — operate at any scale. Engram + mycelium runs one user's knowledge base on one machine where behavior is visible. Sphere runs the same thing across N users × M domains where critical mass is needed to feel the effect.
-
-### What This Is Not
-
-- **Not RAG** — RAG retrieves on explicit query. This retrieves on implicit emotional signals before any query is made
-- **Not recommendation** — Recommendations assume the agent knows what domain it's in. This detects *that something is wrong* before the agent does
-- **Not model improvement** — Better models make better decisions with available information. This ensures the available information isn't stale or incomplete
+- **Not RAG** — RAG retrieves on an explicit query. This retrieves on behavioral signals, before a query is made
+- **Not recommendation** — Recommendations assume the agent knows what domain it is in. This starts from the observation *that something is wrong*
+- **Not model improvement** — Better models make better decisions with the information they have. This is about which information is in front of them

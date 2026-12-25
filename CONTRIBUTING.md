@@ -1,6 +1,6 @@
 # Documentation Site — Working Notes
 
-## Current State (2026-03-19)
+## Current State (2026-12-25)
 
 ### Published Pages
 
@@ -11,6 +11,9 @@
 | Receptor Architecture | `docs/engram/receptor-architecture.md` | ✅ Published |
 | Shadow Index | `docs/engram/shadow-index.md` | ✅ Published |
 | Predictive Inference | `docs/engram/predictive-inference.md` | ✅ Published |
+| Persona System | `docs/engram/persona.md` | ✅ Published |
+| Ecosystem | `docs/engram/ecosystem.md` | ✅ Published |
+| Data Cost Protocol | `docs/engram/data-cost-protocol.md` | Redirect to dcp-docs |
 
 ### Infrastructure
 
@@ -61,7 +64,7 @@ Internal design documents used to produce the public pages:
 |---|---|---|---|
 | **Engram Core** (v2 design) | `ENGRAM_V2_DESIGN.md` | Medium | Digestor, sanitize, 2-state model (recent/fixed), dedup — the knowledge metabolism layer |
 | **Hot-Memo System** | Implementation + design notes | Medium | 7-layer memo system, how signals reach the agent |
-| **Subsystem Integration** | `SUBSYSTEM_INTEGRATION.md` | Low | How receptor, engram, mycelium interconnect |
+| **Subsystem Integration** | `SUBSYSTEM_INTEGRATION.md` | Low | How receptor and engram interconnect |
 
 ### Sphere Section (new)
 
@@ -81,7 +84,6 @@ Internal design documents used to produce the public pages:
 | **Immune System Analogy** | High | Dedicated page. Natural immunity (Shadow Index), adaptive immunity (engram integration), inflammation (neuron sensitivity), self/non-self. Currently scattered across overview and shadow-index |
 | **Biological Inspiration** | Medium | soundLimiter → neuron triangle lineage, field coupling principle, fire-through design |
 | **Comparison with Industry Approaches** | Medium | Why RAG/scaling/RLHF don't solve this. Currently in overview, could expand |
-| **Mycelium** | Low | Simulation engine, species design, consensus — foundational but complex to explain |
 
 ---
 

@@ -4,7 +4,24 @@
 
 ## Input: What the Receptor Observes
 
-The receptor watches **tool calls** — the atomic actions an AI agent performs. It does not read file contents, parse code, or consume LLM tokens.
+The receptor watches **tool calls** — the atomic actions an AI agent performs — plus the boundaries of each turn and the user's prompts, delivered by the client's hooks. Failed tool calls arrive through their own hook. It does not parse code or consume LLM tokens.
+
+The watch starts by default when the MCP server launches. `ENGRAM_WATCH=off` keeps it stopped until `engram_watch start`.
+
+## Projects and Priority
+
+Several agent sessions can run on one machine. One MCP server instance — the primary — receives every session's events, names each event's project from its working directory, and keeps a **separate receptor state per project**. One project's failures never move another project's emotion vector.
+
+Output is split in two:
+
+| | Which projects |
+|---|---|
+| **Recording** (logs, heatmap files) | All, each under its own project id |
+| **Presentation** (signals shown to the agent) | Only the **priority project** |
+
+The priority project is the primary's own by default and can be chosen with `engram_watch priority`. When it has had no events for 30 minutes, the next prompt from another project moves the priority there, so a choice does not outlive the work it was made for. Sessions running in parallel do not flip it back and forth.
+
+If the primary exits, another running instance takes over within seconds and resumes the options and priority of the last explicit start.
 
 ### Normalizer — Framework Independence
 
@@ -13,17 +30,19 @@ Raw tool names are translated into 7 normalized actions. Everything downstream i
 | Tool (Claude Code) | Normalized Action |
 |---|---|
 | Read | `file_read` |
-| Edit, Write | `file_edit` |
+| Edit, Write, MultiEdit, NotebookEdit | `file_edit` |
 | Grep, Glob | `search` |
-| Bash | `shell_exec` |
+| Bash, PowerShell | `shell_exec` |
 | Agent | `delegation` |
 | engram_pull | `memory_read` |
-| engram_push | `memory_write` |
+| engram_pull, engram_ls | `memory_read` |
+| engram_push, engram_flag | `memory_write` |
 
 Result classification:
-- `shell_exec` + nonzero exit → `failure`
-- `search` + zero results → `empty`
-- Everything else → `success`
+- a failed tool call, or `shell_exec` with a nonzero exit → `failure`
+- `search` with zero results, `shell_exec` with no output → `empty`
+- `shell_exec` stopped by the user → `interrupted` (not a failure)
+- everything else → `success`
 
 **Design intent**: Swap the normalizer mapping to support Cursor, custom agents, or any tool-calling framework. The emotion engine never changes.
 
@@ -45,7 +64,7 @@ From the action ratios within each window, the Commander classifies behavior int
 | `wandering` | Read+Grep ≥ 70%, Edit = 0 | Searching without direction |
 | `exploration` | Read+Grep ≥ 60%, Edit ≤ 10% | Investigating, not yet acting |
 | `implementation` | Edit+Bash ≥ 50% | Writing and executing code |
-| `trial_error` | Edit↔Bash alternation ≥ 3 + bashFailRate > 40% | Edit → run → fail → edit loop |
+| `trial_error` | Edit↔Bash alternation ≥ 3 with > 40% shell failures, or ≥ 3 shell failures at > 50% | Edit → run → fail loop, or retrying without editing |
 | `delegation` | Agent ≥ 30% | Delegating to sub-agents |
 
 The **delta between windows** carries the strongest signal. A medium-term exploration pattern shifting to short-term trial_error means: "found something but it's not working."
@@ -57,7 +76,7 @@ Each event updates a 5-axis emotion vector. Values accumulate through impulses a
 | Axis | Polarity | Primary Inputs | Meaning |
 |---|---|---|---|
 | **frustration** | negative | Edit↔Bash alternation × fail rate, trial_error pattern | Stuck. Can't find the solution |
-| **seeking** | negative | Sustained exploration/wandering, engram pull misses | Knowledge gap. Needed information doesn't exist |
+| **seeking** | signed | Empty searches and sustained wandering push it down; productive searches push it up | Curiosity (positive) or a knowledge gap (negative) |
 | **confidence** | positive | Implementation pattern + low fail rate, successful edits | Hypothesis confirmed |
 | **fatigue** | meta | Elapsed time, total event count | Cognitive load accumulation (monotonic) |
 | **flow** | positive | Zero-failure implementation, confidence high + frustration low | Thought and action in harmony |
@@ -73,7 +92,7 @@ Half-lives are tuned for real-world agent tempo (30-120s between events), not si
 | Axis | Half-Life |
 |---|---|
 | frustration | 3 min |
-| seeking | 4 min |
+| seeking | 3.5 min |
 | confidence | 2 min |
 | fatigue | 10 min |
 | flow | 3 min |
@@ -97,11 +116,10 @@ Inspired by a [bio-inspired audio suppressor](https://github.com/) that uses the
 ```
      [A] Flow Gate
      ┌────────┐
-     │ flow   │  threshold from AmbientEstimator
-     │ ≥ thr? │  flow fires → ALL other signals suppressed
-     └────┬───┘  C cannot modify A's threshold (inviolable)
-          │
-          │ only if flow is NOT firing
+     │ flow   │  flow fires → ALL other signals suppressed
+     │ ≥ thr? │  (does not apply while stuck or in trial_error)
+     └────┬───┘
+          │ only if the gate is open
           ▼
      [B] Emotion Engine
      ┌──────────────────┐
@@ -121,7 +139,9 @@ Inspired by a [bio-inspired audio suppressor](https://github.com/) that uses the
 
 ### A: Flow Gate (Hard Neuron)
 
-Detects flow state and immediately suppresses all interventions. C cannot touch A's threshold. This is the **inviolable safety valve** — when the agent is productive, the system stays silent.
+Detects flow and suppresses all interventions: when the agent is productive, the system stays silent.
+
+The gate yields in one case. A long run of failures can look busy and rhythmic enough to register as flow, which would silence the system exactly when it is needed. So the gate is not applied while the agent is stuck or in trial and error, and signals held back by the gate still pull the flow level down.
 
 ### B: Emotion Engine (Soft Neuron)
 
@@ -151,15 +171,15 @@ Observes B's firing history (FIFO buffer of 20 entries) and derives **agent stat
 | `idle` | Silence gate active (no events for 3 min) |
 | `delegating` | delegation pattern dominant |
 | `stuck` | High frustration + trial_error |
-| `deep_work` | Flow > threshold + implementation |
-| `exploring` | exploration or wandering pattern |
+| `deep_work` | High flow + implementation |
+| `exploring` | everything else |
 
-C's only output is **field emission** — gradual adjustments to B's thresholds:
+C's only output is **field emission** — gradual, bounded adjustments to B's thresholds:
 
-- **Dangerous environment** (frustration hit rate > 50%): Lower seeking/uncertainty thresholds → detect knowledge gaps earlier
-- **Safe environment** (frustration hit rate < 20%): Thresholds decay back to neutral
-- **deep_work**: Raise frustration threshold → don't interrupt concentration
-- **stuck**: Lower frustration threshold → detect escalation sooner
+- **deep_work**: raise the frustration threshold → don't interrupt concentration
+- **stuck**: lower the frustration threshold → detect escalation sooner
+- **Sustained confidence**: raise the confidence threshold so it cannot saturate, and lower the flow threshold so flow is easier to enter
+- **Otherwise**: adjustments decay back to neutral
 
 C never directly fires signals. It changes the landscape that B operates in. This is **field coupling** — indirect modulation through shared state, not command-and-control.
 
@@ -205,7 +225,7 @@ Each leaf node carries 6 dimensions (see [Shadow Index](./shadow-index)):
 ### Context Shift Detection
 
 `detectShift()` compares previous and current top paths. When >50% change, it signals:
-1. `uncertainty` increase in the emotion engine
+1. a push down on `seeking` in the emotion engine (the agent is in new territory)
 2. `AmbientEstimator.reset()` to prevent stale baselines
 
 ## Interpretation Layer — Passive Receptor
@@ -233,12 +253,16 @@ FireSignal[] → Passive Receptor
 
 All response behaviors are defined in `receptor-rules.json` — no hardcoded if-then chains:
 
-| Method | Type | Trigger | Mode |
+| Method | What it does | Trigger | Mode |
 |---|---|---|---|
-| `engram_probe` | knowledge search | compound frustration+seeking | auto |
-| `frustration_alert` | status notify | frustration spike | notify |
-| `fatigue_warning` | status notify | fatigue rising | notify |
-| `context_snapshot` | context persist | confidence sustained | auto |
+| `engram_probe` / `engram_probe_light` | search stored knowledge | frustration and seeking spikes | auto |
+| `future_probe` | [predictive knowledge supply](/engram/predictive-inference) | frustration or seeking spike | background |
+| `frustration_alert` | suggest changing approach | frustration spike | notify |
+| `fatigue_warning` | suggest a checkpoint | fatigue rising | notify |
+| `engram_push_reminder` | suggest saving findings | sustained confidence | notify |
+| `path_suggest` | list related paths | seeking spike | auto |
+| `context_snapshot` | persist context | sustained confidence in deep work | auto |
+| `action_logger` | record turning points | any signal | background |
 
 Negative triggers (frustration, seeking) → search and alert.
 Positive triggers (confidence) → preserve and record.
@@ -251,11 +275,13 @@ Per-axis calibration values (±0.30) that adjust interpretation sensitivity with
 score × (1 + δ[axis])
 ```
 
+The delta has two sources, kept apart: a **calibrated** base computed by developers from scenarios, and a **learned** residual that the opt-in `learn` mode adjusts from how often each axis fired during a session.
+
 **Principle**: The sensor (B neuron) stays pure. Calibration adjusts the *interpretation* of readings, not the instrument itself. Same principle as Sphere's `effective = base × (1 + δ)`.
 
 ## Persona System — Perceptual Continuity
 
-The receptor starts from zero each session. The Persona system fixes this by distilling successful sessions into a **perceptual lens** — emotion baselines, field adjustments, sensitivity calibrations — and restoring it at session start.
+The receptor starts from zero each session. The Persona system (opt-in) fixes this by distilling successful sessions into a **perceptual lens** — an emotion baseline and field adjustments — and restoring it at session start.
 
 Personas are not prompts or fine-tuning. They swap the receptor's initial conditions: which signals feel normal, which feel urgent. The ambient EMA naturally overwrites these seeds as new events arrive.
 

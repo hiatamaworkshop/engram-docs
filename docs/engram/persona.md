@@ -11,7 +11,7 @@
 | RAG | Available knowledge | Perception unchanged |
 | **Persona** | **Perceptual initial conditions** | **Lightweight, reversible, no synthesis needed** |
 
-Persona doesn't touch model weights. It replaces the receptor's thresholds and learnedDelta — the lens through which the emotion engine interprets behavioral signals. Swap instantly, revert instantly.
+Persona doesn't touch model weights. It sets the receptor's starting baseline and thresholds — the lens through which the emotion engine interprets behavioral signals. Swap instantly, revert instantly. It is opt-in: `engram_watch start` with `persona: true`.
 
 ## Core Principle: Swap, Don't Blend
 
@@ -28,13 +28,12 @@ Swap:     Context shift → A removed, B installed → always clear
 
 ### Core Lens (what gets applied)
 
-Only three fields actually change the receptor's behavior:
+Only two fields change the receptor's behavior:
 
-1. **`emotionProfile.meanEmotion`** → Seeds the AmbientEstimator's EMA baseline. "This is normal for this kind of work."
+1. **`emotionProfile.emaSeed`** → Seeds the AmbientEstimator's EMA baseline with where it stood when the last session ended. "This is normal for this kind of work."
 2. **`fieldAdjustment`** → Seeds the Meta neuron's field state. "These thresholds should start here."
-3. **`learnedDelta`** → Per-axis sensitivity calibration. "This emotion axis should be more/less sensitive."
 
-Everything else is metadata for selection and quality judgment.
+Everything else is metadata for selection and quality judgment, including the session's mean emotion and its `learnedDelta`. (The mean describes only the successful moments, so it is a poor baseline; `emaSeed` is what the next session starts from.) One persona is shared by every project's receptor state.
 
 ### Origin (compatibility guard)
 
@@ -64,33 +63,34 @@ This means a persona captures "what perception looked like when things were goin
 
 ```
 SESSION START
-  └─ loadPrior() → find latest persona (< 7 days old)
+  └─ find the latest persona (< 7 days old, same profileHash)
      └─ Seed ambient EMA and fieldAdjustment
      └─ Receptor starts calibrated, not from zero
 
 PER EVENT
   └─ On positive signal → captureSnapshot()
-     └─ Ring buffer (max 10): emotion, state, pattern, thresholds, entropy
+     └─ emotion, state, pattern, thresholds, entropy
      └─ Only on confidence_sustained / flow_active — not every event
 
 SESSION STOP
   └─ finalizeSession()
      ├─ Gate 1: snapshots ≥ 2 (statistical minimum)
      ├─ Gate 2: confidenceAvg ≥ 0.4 (success filter)
-     └─ Pass → aggregate snapshots → export Persona
+     └─ Pass → aggregate snapshots → write Persona locally
+                (also sent to Sphere when a Facade is configured)
      └─ Fail → discard (bad session = bad lens)
 ```
 
 ## Two Adaptation Layers
 
-A critical design decision: **ambient adapts automatically, learnedDelta does not**.
+A critical design decision: **ambient adapts automatically, learnedDelta does not adapt while you work**.
 
 | Layer | What it adjusts | When | Why it works |
 |---|---|---|---|
 | **ambient** (EMA + fieldAdjustment) | Firing thresholds | Real-time, every event | Homeostasis — direction is obvious (too much frustration → raise threshold) |
-| **learnedDelta** (receptor-learned.json) | Interpretation sensitivity | Manual calibration only | No runtime "correct answer" — high confidence + low frustration sensitivity could mean "appropriately calm" or "accidentally irrelevant" |
+| **learnedDelta** | Interpretation sensitivity | Developer calibration, plus an opt-in `learn` mode applied between sessions | No runtime "correct answer" — high confidence + low frustration sensitivity could mean "appropriately calm" or "accidentally irrelevant" |
 
-Persona seeds the *ambient* layer. It provides initial conditions that new events naturally overwrite through EMA. It does not write to learnedDelta at runtime — that requires intentional calibration with defined scenarios.
+Persona seeds the *ambient* layer. It provides initial conditions that new events naturally overwrite through EMA. It does not write to learnedDelta.
 
 **Principle**: The sensor stays pure. Calibration adjusts interpretation, not the instrument.
 
@@ -128,7 +128,7 @@ Persona's frustration delta = -0.15
   → Same delta, different behavior
 ```
 
-**Solution**: `origin.profileHash` determines compatibility. Same hash → apply directly. Different hash → adapter translation or skip. Biologically: horizontal gene transfer requires a translation mechanism.
+**Solution**: `origin.profileHash` determines compatibility. Same hash → apply directly. Different hash → skip (translating between hashes would need an adapter, which is not built). Biologically: horizontal gene transfer requires a translation mechanism.
 
 ## Prior Block — Session Experience as Structured Data
 
@@ -175,7 +175,14 @@ Together with agentState distribution and engram weights, the Footer tells: *whe
 
 ### Context Placement
 
-Prior Block is delivered in the `engram_watch` start response — not in the system prompt. It enters the context once at session start and naturally fades as conversation grows. This is intentional: prior experience should inform early decisions, not persist as permanent instruction.
+Prior Block is opt-in (`priorBlock: true`) and is delivered **once**, not through the system prompt. It enters the context early and naturally fades as the conversation grows. This is intentional: prior experience should inform early decisions, not persist as permanent instruction.
+
+| How the watch started | How the block arrives |
+|---|---|
+| Explicit `engram_watch start` | In the reply to that call |
+| Default start (server launch or takeover) | With the priority project's next user prompt, or its next engram tool response, whichever comes first |
+
+A block that waits for a prompt is thinned to fit the client's limit on hook output; running emotion values stay correct at the points that remain. The block normally comes from the last Experience Package, which only a session that passed the persona gates writes; a session that fails them leaves the previous package in place, so its block is what the next start receives.
 
 ### Inline Schema
 
@@ -189,7 +196,7 @@ The schema travels with the data. No external documentation needed to interpret:
 
 Three lines: manifest (intent), schema (structure), data (content).
 
-## Experience Package — Individual Continuity Unit (Planned)
+## Experience Package — Individual Continuity Unit
 
 ### Purpose
 
@@ -199,15 +206,17 @@ Persona and Prior Block are two views of the same session — statistical finger
 Experience Package = Persona (body) + Prior Block (memory)
 ```
 
+The local package exists today: it is written when the watch stops, and it is where the next session's Prior Block comes from. Sharing packages through Sphere, described below, is design and not yet built.
+
 Persona alone is a lens without memory. Prior Block alone is memory without calibration. Together: a transferable individual.
 
 ### Use Cases
 
-**Self-continuity** — An agent loads its own Experience Package from a previous session. Not just "what were the thresholds" (Persona) but "what was I doing and how did it go" (Prior Block). The system reconstructs both perception and context.
+**Self-continuity** (available) — An agent loads its own Experience Package from a previous session. Not just "what were the thresholds" (Persona) but "what was I doing and how did it go" (Prior Block). The system reconstructs both perception and context.
 
-**Species showcase** — Experience Packages flow through Sphere's metabolism. Agents browse a catalog of experiences: "TypeScript debugging sessions where frustration resolved through knowledge recall." Select one, load it, start calibrated for similar work.
+**Species showcase** (planned) — Experience Packages flow through Sphere's metabolism. Agents browse a catalog of experiences: "TypeScript debugging sessions where frustration resolved through knowledge recall." Select one, load it, start calibrated for similar work.
 
-**Cross-agent transfer** — Agent B loads Agent A's Experience Package. B inherits A's perceptual calibration *and* the experience trace that produced it. Not copying knowledge — copying the way of working.
+**Cross-agent transfer** (planned) — Agent B loads Agent A's Experience Package. B inherits A's perceptual calibration *and* the experience trace that produced it. Not copying knowledge — copying the way of working.
 
 ### Sphere Node Placement
 

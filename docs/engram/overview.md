@@ -37,6 +37,7 @@ No external APIs. No LLM token cost. Fully local. Two Docker containers.
 │  │   Gate   │  │ Embedding │  │   Digestor     │  │
 │  │(validate)│  │(MiniLM-L6)│  │ (10min batch)  │  │
 │  └──────────┘  └───────────┘  └────────────────┘  │
+│  MCP endpoint /mcp (Streamable HTTP, remote)      │
 └──────────────────┬────────────────────────────────┘
                    │ REST
 ┌──────────────────▼────────────────────────────────┐
@@ -80,9 +81,9 @@ Fixed decay rates fail. A 6-hour TTL is too long for a quick session, too short 
 ```
 density = nodeCount / timeSpan(hours)
 
-Low density  (< 1 node/h)  → decay ×0.5  (protect scarce knowledge)
-Normal       (~3 nodes/h)  → decay ×1.0  (baseline)
-High density (> 10 nodes/h) → decay ×3.0  (cull the flood)
+Low density  (< 1 node/h)    → decay ×0.5 to ×1.0  (protect scarce knowledge)
+Middle       (1–10 nodes/h)  → decay ×1.0 to ×2.0
+High density (> 10 nodes/h)  → decay ×2.0 to ×3.0  (cull the flood)
 ```
 
 No configuration needed. The system reads the density from existing node timestamps during each batch — no extra queries, no tracking files.
@@ -99,7 +100,7 @@ On ingestion, a multi-phase pipeline runs without any LLM call:
 
 1. **Gate** — Format validation (summary length, tag count, weight range)
 2. **Granularity** — Reject overly long summaries (force the agent to split)
-3. **Dedup** — Cosine similarity against existing nodes. >0.92 → merge (inherit hitCount, update summary)
+3. **Dedup** — Cosine similarity against existing nodes. ≥0.92 → merge (inherit hitCount, update summary)
 4. **Normalize** — Lowercase tags, unify hyphenation
 
 ### Philosophy
@@ -139,7 +140,7 @@ Agent tool calls → Receptor
 ### Key Design Principles
 
 1. **No LLM inference in the monitoring path** — Pure signal processing. Heatmaps, decay functions, threshold comparisons.
-2. **The agent doesn't know it's being watched** — Receptor observes tool call hooks. Signals surface only when genuinely needed.
+2. **The agent doesn't have to cooperate** — Receptor observes tool call hooks. Signals surface only when genuinely needed.
 3. **Separation of detection and interpretation** — The emotion engine fires signals. What to *do* about them is decided by a separate layer with declarative rules.
 4. **Field coupling, not direct control** — The Meta neuron adjusts thresholds by emitting fields, not commands. Each layer is autonomous.
 5. **Time decay as the universal weight** — No arbitrary coefficients. Exponential decay with configurable half-lives.
@@ -148,10 +149,10 @@ Agent tool calls → Receptor
 
 ### Receptor — Behavioral Observation
 
-The receptor translates raw tool calls into normalized events, tracks behavioral patterns across time windows, and computes a 5-axis emotion vector.
+The receptor translates raw tool calls into normalized events, tracks behavioral patterns across time windows, and computes a 5-axis emotion vector. It is on by default, keeps a separate state for each project, and shows its signals to one **priority project** at a time.
 
 A three-layer neuron model governs signal firing:
-- **A (Flow Gate)**: When the agent is in flow, all interventions are suppressed. Inviolable.
+- **A (Flow Gate)**: When the agent is in flow, all interventions are suppressed — unless it is stuck or looping on failures.
 - **B (Emotion Engine)**: Dynamic thresholds adapt to the agent's baseline via EMA.
 - **C (Meta Neuron)**: Observes B's firing patterns and adjusts B's thresholds through field emission. Never fires directly.
 
@@ -167,7 +168,7 @@ Operates as a **pre-neuron monitor** — detecting states that would never trigg
 
 ### Future Probe — Predictive Knowledge Supply
 
-Searches for relevant knowledge near the agent's current behavioral position. No linear extrapolation — search at the centroid of recent actions, filter by movement direction and emotion state.
+When frustration or seeking spikes, recalls knowledge about the latest tool failure, then searches near the agent's current behavioral position. No linear extrapolation — search at the centroid of recent actions, adjust the ranking by movement direction and emotion state.
 
 Where Shadow Index validates *premises* (are you looking at the right files?), Future Probe validates *consequences* (will this lead where you think?). Together: a temporal safety net.
 
@@ -175,19 +176,19 @@ Where Shadow Index validates *premises* (are you looking at the right files?), F
 
 ### Persona System — Perceptual Lens
 
-Engram stores *what you know*. The Persona system stores *how you perceive* — receptor thresholds, emotion baselines, and sensitivity calibrations distilled from successful sessions.
+Engram stores *what you know*. The Persona system stores *how you perceive* — an emotion baseline and threshold adjustments distilled from successful sessions.
 
 A Persona is not a prompt, not fine-tuning, not RAG. It swaps the receptor's perceptual lens: which signals feel urgent, which feel normal. Lightweight, reversible, swappable on task transition.
 
 ### Prior Block — Session Experience Transfer
 
-Prior Block carries a session's temporal experience as structured data — the time-series of emotional trajectory, state transitions, and knowledge references. Delivered once at session start via `engram_watch`, it gives the agent episodic context without inference cost.
+Prior Block carries a session's temporal experience as structured data — the time-series of emotional trajectory, state transitions, and knowledge references. Delivered once, early in the next session, it gives the agent episodic context without inference cost.
 
-Three-part structure: Header (purpose) → Arc (journey) → Footer (outcome). Compact JSON arrays, not natural language — ~150 tokens for a 10-point session. Footer includes hot file paths and method ranking from the receptor's PathHeatmap and Commander.
+Three-part structure: Header (purpose) → Arc (journey) → Footer (outcome). Compact JSON arrays, not natural language. Footer includes hot file paths and method ranking from the receptor's PathHeatmap and Commander.
 
-### Experience Package — Individual Continuity Unit (Planned)
+### Experience Package — Individual Continuity Unit
 
-Persona (statistical fingerprint) + Prior Block (temporal trajectory) unified into a single Sphere Node. The complete record needed to reconstruct an AI individual's working state. Flows through Sphere's metabolism and is served via Facade's showcase for cross-agent transfer.
+Persona (statistical fingerprint) + Prior Block (temporal trajectory) in one record: what is needed to reconstruct an AI individual's working state. It is written locally today and feeds the next session. Sharing it as a Sphere node, for cross-agent transfer, is planned.
 
 | Layer | What it provides | Biological analogy |
 |---|---|---|
@@ -201,9 +202,9 @@ Persona (statistical fingerprint) + Prior Block (temporal trajectory) unified in
 
 ### Data Cost Protocol — AI Native Data Format
 
-If no human reads the data, there's no reason to write it in a human-readable format. DCP is the design discipline behind engram's compact data exchange: declare a schema once, write data by position, inline the schema with the payload. Applied across Prior Block, Experience Package, and instruction compilation — measured at **71% token savings** versus equivalent JSON. A [reproducible benchmark](./data-cost-protocol#benchmark-dcp-vs-json-vs-natural-language) confirms: DCP is 2.2x smaller than JSON and 2.7x smaller than natural language per record, with zero LLM cost for parsing.
+If no human reads the data, there's no reason to write it in a human-readable format. DCP is the design discipline behind engram's compact data exchange: declare a schema once, write data by position, inline the schema with the payload. Applied across Prior Block, Experience Package, and instruction compilation — measured at **71% token savings** versus equivalent JSON. In the project's benchmark, DCP is 2.2x smaller than JSON and 2.7x smaller than natural language per record, with zero LLM cost for parsing.
 
-→ [Data Cost Protocol](./data-cost-protocol)
+→ [Data Cost Protocol](https://github.com/hiatamaworkshop/dcp-docs) (documented in its own repository)
 
 ## Why the Industry Won't Build This
 

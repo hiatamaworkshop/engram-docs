@@ -112,11 +112,12 @@ All conditions must be met (AND):
 1. **Minimum siblings** — At least 3 files in the comparison group (avoid noise from sparse directories)
 2. **Staleness percentile** — Target file's `lastModified` is in the bottom 25% of the group
 3. **Minimum time delta** — At least 24 hours between target and newest sibling
-4. **State multiplier** — Adjusted by agent state sensitivity
+4. **Recognized pattern** — One of the two below
+5. **State** — A file last touched in `deep_work` stays silent. The multiplier table above is the design's weighting; today only this cutoff changes the outcome
 
 ## Pattern Classification
 
-When the detector fires, it classifies the pattern:
+A candidate fires only if it matches one of two patterns:
 
 | Pattern | Condition | Meaning |
 |---|---|---|
@@ -127,7 +128,7 @@ When the detector fires, it classifies the pattern:
 
 This system operates **before** the neuron evaluation layer. This is not an optimization — it's a necessity:
 
-- The staleness detector must run on **every** file access event
+- The staleness detector must run on **every** file read or edit of the priority project
 - An agent trapped by stale files appears "normal" — the neuron system sees no anomaly
 - **The state that needs detection is precisely the state that the detection system (neuron) would never fire on**
 
@@ -167,7 +168,7 @@ Half-life: 2 hours. Old work areas cool naturally.
 
 When an Active HeatNode expires, it's compressed to a 6-dimensional vector (percentile-normalized within siblings). Lightweight: one path string + 6 floats + timestamp.
 
-**Purpose**: Detect recurring trap patterns across sessions. A new Active HeatNode matching a past Index Vector means "you fell into this exact pattern before."
+**Purpose**: Recognize recurring trap patterns. A new Active HeatNode matching a past Index Vector means "you fell into this exact pattern before." Today the vectors live as long as the running server; expired trap vectors are written to a file, and reloading them in a later session is not built.
 
 The `filenameIndex` (Stage 3 reverse map) persists through Index Vector compression — deleted only when the Index Vector itself expires.
 
@@ -195,7 +196,7 @@ Distinguish agent's own edits from external changes (human edits, git pull, othe
 |---|---|---|
 | **Temporal direction** | Past — are the premises valid? | Future — will the consequences match expectations? |
 | **Trigger** | File access events | Emotion signals (seeking, frustration) |
-| **Detection** | Metadata comparison (mtime, access counts) | Centroid projection + similarity search |
-| **Output** | "Something newer exists that you haven't seen" | "This action may not lead where you think" |
+| **Detection** | Metadata comparison (mtime, access counts) | Failure recall + centroid similarity search |
+| **Output** | "Something newer exists that you haven't seen" | "Here is what is known about where you are stuck" |
 
-Together they form a **temporal safety net**: one validates what the agent is building on, the other validates where it's heading.
+Together they form a **temporal safety net**: one validates what the agent is building on, the other brings in what is already known about the road ahead.

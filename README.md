@@ -14,6 +14,8 @@ Persistent memory with metabolic lifecycle, real-time behavior monitoring, and p
 - [Receptor Architecture](https://engram-docs-8tj.pages.dev/engram/receptor-architecture) — Emotion engine, neuron triangle, behavioral observation
 - [Shadow Index](https://engram-docs-8tj.pages.dev/engram/shadow-index) — Pre-neuron file staleness detection
 - [Predictive Inference](https://engram-docs-8tj.pages.dev/engram/predictive-inference) — Emotion-driven proactive knowledge retrieval
+- [Persona System](https://engram-docs-8tj.pages.dev/engram/persona) — Persona, Prior Block and Experience Package
+- [Ecosystem](https://engram-docs-8tj.pages.dev/engram/ecosystem) — How Engram, Sphere and Cairn relate
 
 ## Key Ideas
 
@@ -21,7 +23,7 @@ Persistent memory with metabolic lifecycle, real-time behavior monitoring, and p
 - **Receptor** — Three-layer neuron model (A/B/C) observes agent behavior, tracks 5-axis emotion vector, predicts knowledge needs. All pure math, no LLM inference
 - **Data Cost Protocol (DCP)** — Compact positional arrays for AI-to-AI communication. Schema registry with hash-based handshake. No natural language overhead
 - **Persona / Prior Block** — Session experience distilled into reusable calibration data. No cold start
-- **Sphere federation** — Metabolically filtered knowledge feeds into collective intelligence
+- **Sphere federation** (optional, off by default) — Anonymized experience can feed into a shared knowledge space
 
 ## Local Development
 
